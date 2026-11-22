@@ -6,8 +6,9 @@
 namespace {
 using namespace df::wt::feature::layout_persistence;
 void TestConfigNormalization(df::wt::test::Assertions& a) {
-	PersistenceConfig defCfg = NormalizeConfig(30, 2000, 15, true);
-	DF_CHECK(a, 30 == defCfg.periodicIntervalSeconds);
+	PersistenceConfig defCfg = NormalizeConfig(1800, 2000, 15, true);
+	DF_CHECK(a, kDefaultPeriodicIntervalSeconds == defCfg.periodicIntervalSeconds);
+	DF_CHECK(a, 1800 == defCfg.periodicIntervalSeconds);
 	DF_CHECK(a, 2000 == defCfg.debounceMs);
 	DF_CHECK(a, 15 == defCfg.startupGraceSeconds);
 	DF_CHECK(a, defCfg.flushToDisk);
@@ -16,8 +17,9 @@ void TestConfigNormalization(df::wt::test::Assertions& a) {
 	DF_CHECK(a, kMinDebounceMs == lowClamped.debounceMs);
 	DF_CHECK(a, 0 == lowClamped.startupGraceSeconds);
 	DF_CHECK(a, !lowClamped.flushToDisk);
-	PersistenceConfig highClamped = NormalizeConfig(99999, 999999, 500, true);
+	PersistenceConfig highClamped = NormalizeConfig(999999, 999999, 500, true);
 	DF_CHECK(a, kMaxPeriodicIntervalSeconds == highClamped.periodicIntervalSeconds);
+	DF_CHECK(a, 86400 == highClamped.periodicIntervalSeconds);
 	DF_CHECK(a, kMaxDebounceMs == highClamped.debounceMs);
 	DF_CHECK(a, kMaxStartupGraceSeconds == highClamped.startupGraceSeconds);
 	PersistenceConfig disabled = NormalizeConfig(0, 0, 0, false);
@@ -27,9 +29,9 @@ void TestConfigNormalization(df::wt::test::Assertions& a) {
 }
 void TestColdStartGraceAndStartupRestore(df::wt::test::Assertions& a) {
 	PersistenceScheduler s;
-	s.Configure(NormalizeConfig(30, 2000, 15, true));
+	s.Configure(NormalizeConfig(1800, 2000, 15, true));
 	s.MarkAttached(1000, true);
-	DF_CHECK(a, 30000 == s.PeriodicTimerIntervalMs());
+	DF_CHECK(a, 1800000 == s.PeriodicTimerIntervalMs());
 	uint32_t delayDuringGrace = s.OnLayoutChanged(3000);
 	DF_CHECK(a, 13250 == delayDuringGrace);
 	PersistDecision d1 = s.EvaluatePersist(false, 5000, 3, false);
@@ -58,15 +60,15 @@ void TestColdStartGraceAndStartupRestore(df::wt::test::Assertions& a) {
 	DF_CHECK(a, !tooSoonPeriodic.shouldPersist);
 	DF_CHECK(a, PersistSkipReason::kTooSoon == tooSoonPeriodic.skipReason);
 	DF_CHECK(a, !tooSoonPeriodic.shouldScheduleRetry);
-	PersistDecision readyPeriodic = s.EvaluatePersist(true, 49020, 3, false);
+	PersistDecision readyPeriodic = s.EvaluatePersist(true, 1819020, 3, false);
 	DF_CHECK(a, readyPeriodic.shouldPersist);
 	s.EnterPersist();
-	s.LeavePersist(49025, true);
+	s.LeavePersist(1819025, true);
 	DF_CHECK(a, 2 == s.Stats().persistCount);
 }
 void TestHotInjectInteractionAndShutdownGuards(df::wt::test::Assertions& a) {
 	PersistenceScheduler s;
-	s.Configure(NormalizeConfig(30, 2000, 15, true));
+	s.Configure(NormalizeConfig(1800, 2000, 15, true));
 	s.MarkAttached(100000, false);
 	uint32_t delay = s.OnLayoutChanged(100100);
 	DF_CHECK(a, 2000 == delay);
@@ -96,7 +98,7 @@ void TestHotInjectInteractionAndShutdownGuards(df::wt::test::Assertions& a) {
 	DF_CHECK(a, !disabled.shouldPersist);
 	DF_CHECK(a, PersistSkipReason::kDisabled == disabled.skipReason);
 	s.SetSessionPersistenceEnabled(true);
-	DF_CHECK(a, 30000 == s.PeriodicTimerIntervalMs());
+	DF_CHECK(a, 1800000 == s.PeriodicTimerIntervalMs());
 	s.MarkShuttingDown();
 	DF_CHECK(a, s.IsShuttingDown());
 	DF_CHECK(a, 0 == s.PeriodicTimerIntervalMs());
@@ -105,9 +107,19 @@ void TestHotInjectInteractionAndShutdownGuards(df::wt::test::Assertions& a) {
 	DF_CHECK(a, !shut.shouldPersist);
 	DF_CHECK(a, PersistSkipReason::kDisabled == shut.skipReason);
 }
+void TestEventOnlyWithoutPeriodicTimer(df::wt::test::Assertions& a) {
+	PersistenceScheduler s;
+	s.Configure(NormalizeConfig(0, 2000, 15, true));
+	s.MarkAttached(50000, false);
+	DF_CHECK(a, 0 == s.PeriodicTimerIntervalMs());
+	DF_CHECK(a, 2000 == s.OnLayoutChanged(50100));
+	PersistDecision ev = s.EvaluatePersist(false, 52100, 4, false);
+	DF_CHECK(a, ev.shouldPersist);
+	DF_CHECK(a, PersistSkipReason::kNone == ev.skipReason);
+}
 void TestStuckStartupRestoreSafetyCap(df::wt::test::Assertions& a) {
 	PersistenceScheduler s;
-	s.Configure(NormalizeConfig(30, 2000, 10, true));
+	s.Configure(NormalizeConfig(1800, 2000, 10, true));
 	s.MarkAttached(1000, true);
 	s.BeginStartupRestore(2000);
 	PersistDecision held = s.EvaluatePersist(true, 30000, 3, false);
@@ -122,6 +134,7 @@ int main() {
 	TestConfigNormalization(a);
 	TestColdStartGraceAndStartupRestore(a);
 	TestHotInjectInteractionAndShutdownGuards(a);
+	TestEventOnlyWithoutPeriodicTimer(a);
 	TestStuckStartupRestoreSafetyCap(a);
 	std::printf("LAYOUT_PERSISTENCE_TESTS_PASSED=%d\n", a.PassedCount());
 	return 0;

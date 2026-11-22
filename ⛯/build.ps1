@@ -1,4 +1,4 @@
-# 2026-11-22 Dmitrii Fediuk https://github.com/dmitrii-fediuk
+﻿# 2026-11-23 Dmitrii Fediuk https://github.com/dmitrii-fediuk
 param(
 	[string]$WindhawkRoot = '',
 	[switch]$Install,
@@ -10,6 +10,45 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+function Build-BundledModSource {
+	param(
+		[string]$EntryPath,
+		[string]$IncludeRoot
+	)
+	$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+	$included = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+	$expand = $null
+	$expand = {
+		param([string]$FilePath)
+		$lines = [System.IO.File]::ReadAllLines($FilePath, $utf8NoBom)
+		$out = New-Object System.Collections.Generic.List[string]
+		foreach ($line in $lines) {
+			if ($line -match '^\s*#pragma\s+once\s*$') {
+				continue
+			}
+			$m = [regex]::Match($line, '^\s*#include\s+"(df/wt/[^"]+)"\s*$')
+			if ($m.Success) {
+				$rel = $m.Groups[1].Value.Replace('/', '\')
+				$target = Join-Path $IncludeRoot $rel
+				if (-not (Test-Path -LiteralPath $target)) {
+					throw "Local header not found: '$target' (included from '$FilePath')"
+				}
+				if ($included.Add($target)) {
+					$out.Add("// --- begin $($m.Groups[1].Value) ---")
+					foreach ($nested in (& $expand $target)) {
+						$out.Add($nested)
+					}
+					$out.Add("// --- end $($m.Groups[1].Value) ---")
+				}
+				continue
+			}
+			$out.Add($line)
+		}
+		return ,$out
+	}
+	$merged = & $expand $EntryPath
+	return ($merged -join "`r`n") + "`r`n"
+}
 function Copy-CompilerRuntimeLibs {
 	param(
 		[string]$CompilerDir,
@@ -99,7 +138,7 @@ public static class UnicodeShellLink {
 	}
 	$startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
 	$lnkPath = Join-Path $startupDir 'Windhawk (Windows Terminal).lnk'
-	[UnicodeShellLink]::Save($lnkPath, $WindhawkExe, '-tray-only', $WindhawkDir, 'Portable Windhawk (Windows Terminal Tab Drag Reentrancy Fix)')
+	[UnicodeShellLink]::Save($lnkPath, $WindhawkExe, '-tray-only', $WindhawkDir, 'Portable Windhawk (Dmitrii Fediuk — Windows Terminal)')
 	$verified = [UnicodeShellLink]::ReadTarget($lnkPath)
 	if ($verified -ne $WindhawkExe) {
 		throw "Autostart shortcut target mismatch: '$verified' != '$WindhawkExe'"
@@ -121,6 +160,30 @@ function Parse-ModMetadata {
 		Version      = $verMatch.Groups[1].Value.Trim()
 		Include      = $includes
 		Architecture = $archs
+	}
+}
+function Remove-LegacyModArtifacts {
+	param(
+		[string]$AppDataDir,
+		[string]$LegacyLocalModId
+	)
+	$engineDir = Join-Path $AppDataDir 'Engine'
+	$engineModsDir = Join-Path $engineDir 'Mods'
+	$engineMods64Dir = Join-Path $engineModsDir '64'
+	$modsWritableDir = Join-Path $engineDir 'ModsWritable'
+	$modsSourceDir = Join-Path $AppDataDir 'ModsSource'
+	$targets = @(
+		(Join-Path $engineModsDir ($LegacyLocalModId + '.ini')),
+		(Join-Path $modsWritableDir ($LegacyLocalModId + '.ini')),
+		(Join-Path $modsSourceDir ($LegacyLocalModId + '.wh.cpp'))
+	)
+	foreach ($t in $targets) {
+		if (Test-Path -LiteralPath $t) {
+			Remove-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+		}
+	}
+	foreach ($oldDll in @(Get-ChildItem -LiteralPath $engineMods64Dir -Filter ($LegacyLocalModId + '_*.dll') -ErrorAction SilentlyContinue)) {
+		Remove-Item -LiteralPath $oldDll.FullName -Force -ErrorAction SilentlyContinue
 	}
 }
 function Resolve-EngineVersionDir {
@@ -171,38 +234,50 @@ $windhawkLib = Join-Path $engineDir '64\windhawk.lib'
 if (-not (Test-Path -LiteralPath $windhawkLib)) {
 	throw "windhawk.lib not found at '$windhawkLib'"
 }
-$modSource = Join-Path $sourceDir 'wt-tab-drag-reentrancy-fix.wh.cpp'
-$testSource = Join-Path $sourceDir 'test_mod_logic.cpp'
-$meta = Parse-ModMetadata -SourcePath $modSource
+$srcMain = Join-Path $sourceDir 'src\main'
+$srcTest = Join-Path $sourceDir 'src\test'
+$modEntry = Join-Path $srcMain 'df\wt\mod.wh.cpp'
+$meta = Parse-ModMetadata -SourcePath $modEntry
 $localModId = 'local@' + $meta.Id
 $outDirSym = [string][char]0x227B
 $outDir = Join-Path $modRoot $outDirSym
 $dllFileName = '{0}_{1}.dll' -f $meta.Id, $meta.Version
 $outputDll = Join-Path $outDir $dllFileName
-$tempWork = Join-Path ([System.IO.Path]::GetTempPath()) ('wt-wh-mod-' + [Guid]::NewGuid().ToString('N'))
+$tempWork = Join-Path ([System.IO.Path]::GetTempPath()) ('df-wt-mod-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tempWork -Force | Out-Null
 try {
-	$stagedModSrc = Join-Path $tempWork 'mod.wh.cpp'
-	$stagedTestSrc = Join-Path $tempWork 'test_mod_logic.cpp'
+	$stagedMain = Join-Path $tempWork 'main'
+	$stagedTest = Join-Path $tempWork 'test'
 	$stagedLib = Join-Path $tempWork 'windhawk.lib'
-	$stagedTestExe = Join-Path $tempWork 'test_mod_logic.exe'
+	$stagedEntry = Join-Path $stagedMain 'df\wt\mod.wh.cpp'
+	$stagedBundled = Join-Path $tempWork 'bundled.wh.cpp'
 	$stagedDll = Join-Path $tempWork $dllFileName
-	Copy-Item -LiteralPath $modSource -Destination $stagedModSrc -Force
+	$stagedBundledDll = Join-Path $tempWork 'bundled.dll'
+	Copy-Item -LiteralPath $srcMain -Destination $stagedMain -Recurse -Force
 	Copy-Item -LiteralPath $windhawkLib -Destination $stagedLib -Force
 	if (-not $SkipTests) {
-		Copy-Item -LiteralPath $testSource -Destination $stagedTestSrc -Force
-		$stagedModCopy = Join-Path $tempWork 'wt-tab-drag-reentrancy-fix.wh.cpp'
-		Copy-Item -LiteralPath $modSource -Destination $stagedModCopy -Force
-		& $clangExe '-std=c++23' '-O2' '-Wall' '-Wextra' '-Werror' '-DUNICODE' '-D_UNICODE' '-DWINVER=0x0A00' '-D_WIN32_WINNT=0x0A00' '-target' 'x86_64-w64-mingw32' '-static' $stagedTestSrc '-luuid' '-o' $stagedTestExe
-		if (0 -ne $LASTEXITCODE) {
-			throw "Unit test compilation failed with exit code $LASTEXITCODE"
-		}
-		& $stagedTestExe
-		if (0 -ne $LASTEXITCODE) {
-			throw "Unit test execution failed with exit code $LASTEXITCODE"
+		Copy-Item -LiteralPath $srcTest -Destination $stagedTest -Recurse -Force
+		$featureTests = @(
+			'df\wt\support\module_and_symbol_test.cpp',
+			'df\wt\feature\tab_drag_reentrancy\tab_drag_reentrancy_test.cpp',
+			'df\wt\feature\layout_persistence\layout_persistence_test.cpp'
+		)
+		foreach ($testRel in $featureTests) {
+			$testSrc = Join-Path $stagedTest $testRel
+			$testExe = Join-Path $tempWork ([System.IO.Path]::GetFileNameWithoutExtension($testRel) + '.exe')
+			& $clangExe '-std=c++23' '-O2' '-Wall' '-Wextra' '-Werror' '-DUNICODE' '-D_UNICODE' '-DWINVER=0x0A00' '-D_WIN32_WINNT=0x0A00' ('-I' + $stagedMain) ('-I' + $stagedTest) '-target' 'x86_64-w64-mingw32' '-static' $testSrc '-luuid' '-o' $testExe
+			if (0 -ne $LASTEXITCODE) {
+				throw "Unit test compilation failed ($testRel) with exit code $LASTEXITCODE"
+			}
+			& $testExe
+			if (0 -ne $LASTEXITCODE) {
+				throw "Unit test execution failed ($testRel) with exit code $LASTEXITCODE"
+			}
 		}
 	}
-	$compileArgs = @(
+	$bundledSource = Build-BundledModSource -EntryPath $stagedEntry -IncludeRoot $stagedMain
+	[System.IO.File]::WriteAllText($stagedBundled, $bundledSource, [System.Text.UTF8Encoding]::new($false))
+	$baseCompileArgs = @(
 		'-std=c++23',
 		'-O2',
 		'-shared',
@@ -220,22 +295,23 @@ try {
 		('-DWH_MOD_ID=L\"{0}\"' -f $localModId),
 		('-DWH_MOD_VERSION=L\"{0}\"' -f $meta.Version),
 		$stagedLib,
-		$stagedModSrc,
 		'-include',
 		'windhawk_api.h',
 		('-ffile-prefix-map={0}=.' -f ($tempWork -replace '\\', '/')),
 		'-target',
 		'x86_64-w64-mingw32',
 		'-Wl,--export-all-symbols',
-		'-Wl,--no-insert-timestamp',
-		'-o',
-		$stagedDll
+		'-Wl,--no-insert-timestamp'
 	)
 	Push-Location -LiteralPath $compilerDir
 	try {
-		& $clangExe @compileArgs
+		& $clangExe @baseCompileArgs ('-I' + $stagedMain) $stagedEntry '-o' $stagedDll
 		if (0 -ne $LASTEXITCODE) {
-			throw "Mod compilation failed with exit code $LASTEXITCODE"
+			throw "Modular mod compilation failed with exit code $LASTEXITCODE"
+		}
+		& $clangExe @baseCompileArgs $stagedBundled '-o' $stagedBundledDll
+		if (0 -ne $LASTEXITCODE) {
+			throw "Bundled ModsSource compilation failed with exit code $LASTEXITCODE"
 		}
 	}
 	finally {
@@ -247,6 +323,7 @@ try {
 	Write-Output "MOD_VERSION=$($meta.Version)"
 	Write-Output "STAGED_DLL_SHA256=$stagedHash"
 	Write-Output "STAGED_DLL_BYTES=$stagedBytes"
+	Write-Output "BUNDLED_SOURCE_VERIFIED=true"
 	if (-not $VerifyOnly) {
 		if (-not (Test-Path -LiteralPath $outDir)) {
 			New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -264,13 +341,14 @@ try {
 		if (-not (Test-Path -LiteralPath $modsSourceDir)) {
 			New-Item -ItemType Directory -Path $modsSourceDir -Force | Out-Null
 		}
+		Remove-LegacyModArtifacts -AppDataDir $appDataDir -LegacyLocalModId 'local@wt-tab-drag-reentrancy-fix'
 		Copy-CompilerRuntimeLibs -CompilerDir $compilerDir -EngineMods64Dir $engineMods64Dir
 		$installedDllName = '{0}_{1}_{2}.dll' -f $localModId, $meta.Version, $stagedHash.Substring(0, 8)
 		$installedDllPath = Join-Path $engineMods64Dir $installedDllName
 		if (-not (Test-Path -LiteralPath $installedDllPath)) {
 			Copy-Item -LiteralPath $outputDll -Destination $installedDllPath -Force
 		}
-		Copy-Item -LiteralPath $modSource -Destination (Join-Path $modsSourceDir ($localModId + '.wh.cpp')) -Force
+		Copy-Item -LiteralPath $stagedBundled -Destination (Join-Path $modsSourceDir ($localModId + '.wh.cpp')) -Force
 		$logFlag = if ($EnableLogging) { '1' } else { '0' }
 		$modIniPath = Join-Path $engineModsDir ($localModId + '.ini')
 		Write-UnicodeIni -Path $modIniPath -Lines @(
@@ -289,7 +367,11 @@ try {
 			('Version=' + $meta.Version),
 			'',
 			'[Settings]',
-			'blockExternalTerminalDragOver=0'
+			'blockExternalTerminalDragOver=0',
+			'layoutPersistIntervalSeconds=1800',
+			'layoutPersistDebounceMs=2000',
+			'layoutPersistStartupGraceSeconds=15',
+			'layoutPersistFlushToDisk=1'
 		)
 		Write-UnicodeIni -Path (Join-Path $appDataDir 'settings.ini') -Lines @(
 			'[Settings]',
@@ -313,7 +395,7 @@ try {
 			'InjectIntoIncompatiblePrograms=0',
 			'InjectIntoGames=0'
 		)
-		foreach ($oldDll in (Get-ChildItem -LiteralPath $engineMods64Dir -Filter ($localModId + '_*.dll') -ErrorAction SilentlyContinue)) {
+		foreach ($oldDll in @(Get-ChildItem -LiteralPath $engineMods64Dir -Filter ($localModId + '_*.dll') -ErrorAction SilentlyContinue)) {
 			if ($oldDll.Name -ne $installedDllName) {
 				Remove-Item -LiteralPath $oldDll.FullName -Force -ErrorAction SilentlyContinue
 			}

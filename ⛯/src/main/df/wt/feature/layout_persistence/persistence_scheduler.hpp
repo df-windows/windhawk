@@ -3,9 +3,9 @@
 #include <algorithm>
 #include <cstdint>
 namespace df::wt::feature::layout_persistence {
-constexpr uint32_t kDefaultPeriodicIntervalSeconds = 30;
+constexpr uint32_t kDefaultPeriodicIntervalSeconds = 1800;
 constexpr uint32_t kMinPeriodicIntervalSeconds = 5;
-constexpr uint32_t kMaxPeriodicIntervalSeconds = 3600;
+constexpr uint32_t kMaxPeriodicIntervalSeconds = 86400;
 constexpr uint32_t kDefaultDebounceMs = 2000;
 constexpr uint32_t kMinDebounceMs = 250;
 constexpr uint32_t kMaxDebounceMs = 30000;
