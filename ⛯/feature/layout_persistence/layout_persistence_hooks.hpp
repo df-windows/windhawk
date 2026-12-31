@@ -6,9 +6,10 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include "df/wt/feature/layout_persistence/persistence_scheduler.hpp"
-#include "df/wt/support/module_match.hpp"
-#include "df/wt/support/symbol_hook.hpp"
+// 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+#include "feature/layout_persistence/persistence_scheduler.hpp"
+#include "support/module_match.hpp"
+#include "support/symbol_hook.hpp"
 #ifndef WT_MOD_UNIT_TEST
 #include <windhawk_utils.h>
 namespace df::wt::feature::layout_persistence {

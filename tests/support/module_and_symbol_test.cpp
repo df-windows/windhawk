@@ -1,8 +1,9 @@
 // 2026-11-23 Dmitrii Fediuk https://github.com/dmitrii-fediuk
 #define WT_MOD_UNIT_TEST
-#include "df/wt/support/module_match.hpp"
-#include "df/wt/support/symbol_hook.hpp"
-#include "df/wt/support/assertions.hpp"
+// 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+#include "support/module_match.hpp"
+#include "support/symbol_hook.hpp"
+#include "support/assertions.hpp"
 #include <cstdio>
 namespace {
 using namespace df::wt::support;

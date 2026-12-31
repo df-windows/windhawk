@@ -26,7 +26,8 @@ function Build-BundledModSource {
 			if ($line -match '^\s*#pragma\s+once\s*$') {
 				continue
 			}
-			$m = [regex]::Match($line, '^\s*#include\s+"(df/wt/[^"]+)"\s*$')
+			# 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+			$m = [regex]::Match($line, '^\s*#include\s+"((?:feature|support)/[^"]+)"\s*$')
 			if ($m.Success) {
 				$rel = $m.Groups[1].Value.Replace('/', '\')
 				$target = Join-Path $IncludeRoot $rel
@@ -136,9 +137,14 @@ public static class UnicodeShellLink {
 }
 '@
 	}
+	# 2026-12-31 https://github.com/df-windows/windhawk/issues/1
 	$startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
-	$lnkPath = Join-Path $startupDir 'Windhawk (Windows Terminal).lnk'
-	[UnicodeShellLink]::Save($lnkPath, $WindhawkExe, '-tray-only', $WindhawkDir, 'Portable Windhawk (Dmitrii Fediuk — Windows Terminal)')
+	$legacyLnk = Join-Path $startupDir 'Windhawk (Windows Terminal).lnk'
+	if (Test-Path -LiteralPath $legacyLnk) {
+		Remove-Item -LiteralPath $legacyLnk -Force -ErrorAction SilentlyContinue
+	}
+	$lnkPath = Join-Path $startupDir 'Windhawk.lnk'
+	[UnicodeShellLink]::Save($lnkPath, $WindhawkExe, '-tray-only', $WindhawkDir, 'Portable Windhawk')
 	$verified = [UnicodeShellLink]::ReadTarget($lnkPath)
 	if ($verified -ne $WindhawkExe) {
 		throw "Autostart shortcut target mismatch: '$verified' != '$WindhawkExe'"
@@ -203,6 +209,33 @@ function Resolve-EngineVersionDir {
 	}
 	return $r
 }
+# 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+function Merge-EngineIncludeProcesses {
+	param(
+		[string]$SettingsPath,
+		[string[]]$RequiredProcesses
+	)
+	$entries = New-Object System.Collections.Generic.List[string]
+	$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+	foreach ($proc in $RequiredProcesses) {
+		if ($proc -and $seen.Add($proc)) {
+			$entries.Add($proc)
+		}
+	}
+	if (Test-Path -LiteralPath $SettingsPath) {
+		$raw = [System.IO.File]::ReadAllText($SettingsPath)
+		$m = [regex]::Match($raw, '(?m)^\s*Include\s*=\s*(.*)$')
+		if ($m.Success) {
+			foreach ($item in ($m.Groups[1].Value.Trim() -split '\|')) {
+				$clean = $item.Trim()
+				if ($clean -and $seen.Add($clean)) {
+					$entries.Add($clean)
+				}
+			}
+		}
+	}
+	return ($entries -join '|')
+}
 function Write-UnicodeIni {
 	param(
 		[string]$Path,
@@ -216,12 +249,10 @@ function Write-UnicodeIni {
 	$content = ($Lines -join "`r`n") + "`r`n"
 	[System.IO.File]::WriteAllText($Path, $content, $utf16LeBom)
 }
-$sourceDir = $PSScriptRoot
-$modRoot = Split-Path -Parent $sourceDir
-$artifactsRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $modRoot)))
+# 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+$modRoot = $PSScriptRoot
 if (-not $WindhawkRoot) {
-	$inSym = [string][char]0x227A
-	$WindhawkRoot = Join-Path $artifactsRoot ($inSym + '\Windhawk')
+	$WindhawkRoot = 'C:\tools\Windhawk'
 }
 $WindhawkRoot = (Resolve-Path -LiteralPath $WindhawkRoot).Path
 $compilerDir = Join-Path $WindhawkRoot 'Compiler'
@@ -234,13 +265,12 @@ $windhawkLib = Join-Path $engineDir '64\windhawk.lib'
 if (-not (Test-Path -LiteralPath $windhawkLib)) {
 	throw "windhawk.lib not found at '$windhawkLib'"
 }
-$srcMain = Join-Path $sourceDir 'src\main'
-$srcTest = Join-Path $sourceDir 'src\test'
-$modEntry = Join-Path $srcMain 'df\wt\mod.wh.cpp'
+$srcMain = Join-Path $modRoot '⛯'
+$srcTest = Join-Path $modRoot 'tests'
+$modEntry = Join-Path $srcMain 'mod.wh.cpp'
 $meta = Parse-ModMetadata -SourcePath $modEntry
 $localModId = 'local@' + $meta.Id
-$outDirSym = [string][char]0x227B
-$outDir = Join-Path $modRoot $outDirSym
+$outDir = Join-Path $modRoot 'output'
 $dllFileName = '{0}_{1}.dll' -f $meta.Id, $meta.Version
 $outputDll = Join-Path $outDir $dllFileName
 $tempWork = Join-Path ([System.IO.Path]::GetTempPath()) ('df-wt-mod-' + [Guid]::NewGuid().ToString('N'))
@@ -249,7 +279,7 @@ try {
 	$stagedMain = Join-Path $tempWork 'main'
 	$stagedTest = Join-Path $tempWork 'test'
 	$stagedLib = Join-Path $tempWork 'windhawk.lib'
-	$stagedEntry = Join-Path $stagedMain 'df\wt\mod.wh.cpp'
+	$stagedEntry = Join-Path $stagedMain 'mod.wh.cpp'
 	$stagedBundled = Join-Path $tempWork 'bundled.wh.cpp'
 	$stagedDll = Join-Path $tempWork $dllFileName
 	$stagedBundledDll = Join-Path $tempWork 'bundled.dll'
@@ -258,9 +288,9 @@ try {
 	if (-not $SkipTests) {
 		Copy-Item -LiteralPath $srcTest -Destination $stagedTest -Recurse -Force
 		$featureTests = @(
-			'df\wt\support\module_and_symbol_test.cpp',
-			'df\wt\feature\tab_drag_reentrancy\tab_drag_reentrancy_test.cpp',
-			'df\wt\feature\layout_persistence\layout_persistence_test.cpp'
+			'support\module_and_symbol_test.cpp',
+			'feature\tab_drag_reentrancy\tab_drag_reentrancy_test.cpp',
+			'feature\layout_persistence\layout_persistence_test.cpp'
 		)
 		foreach ($testRel in $featureTests) {
 			$testSrc = Join-Path $stagedTest $testRel
@@ -277,6 +307,8 @@ try {
 	}
 	$bundledSource = Build-BundledModSource -EntryPath $stagedEntry -IncludeRoot $stagedMain
 	[System.IO.File]::WriteAllText($stagedBundled, $bundledSource, [System.Text.UTF8Encoding]::new($false))
+	# 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+	$macroQuote = if (7 -le $PSVersionTable.PSVersion.Major) { '"' } else { '\"' }
 	$baseCompileArgs = @(
 		'-std=c++23',
 		'-O2',
@@ -292,8 +324,8 @@ try {
 		'-DNTDDI_VERSION=0x0A000008',
 		'-D__USE_MINGW_ANSI_STDIO=0',
 		'-DWH_MOD',
-		('-DWH_MOD_ID=L\"{0}\"' -f $localModId),
-		('-DWH_MOD_VERSION=L\"{0}\"' -f $meta.Version),
+		('-DWH_MOD_ID=L{1}{0}{1}' -f $localModId, $macroQuote),
+		('-DWH_MOD_VERSION=L{1}{0}{1}' -f $meta.Version, $macroQuote),
 		$stagedLib,
 		'-include',
 		'windhawk_api.h',
@@ -385,10 +417,13 @@ try {
 			'ModTasksDialogDelay=2000',
 			'SafeMode=0'
 		)
-		Write-UnicodeIni -Path (Join-Path $engineAppDataDir 'settings.ini') -Lines @(
+		# 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+		$engineSettingsPath = Join-Path $engineAppDataDir 'settings.ini'
+		$mergedInclude = Merge-EngineIncludeProcesses -SettingsPath $engineSettingsPath -RequiredProcesses $meta.Include
+		Write-UnicodeIni -Path $engineSettingsPath -Lines @(
 			'[Settings]',
 			('LoggingVerbosity=' + $logFlag),
-			'Include=WindowsTerminal.exe',
+			('Include=' + $mergedInclude),
 			'Exclude=*',
 			'ThreadAttachExempt=',
 			'InjectIntoCriticalProcesses=0',

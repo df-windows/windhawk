@@ -10,7 +10,7 @@ Calling `DragEventArgs::DataView()` crosses into `DataExchange!DropTargetInterna
 
 ## 2. Algorithm and Architecture
 
-The feature is isolated in `df::wt::feature::tab_drag_reentrancy` with pure domain logic in [drag_state_tracker.hpp](../../⛯/src/main/df/wt/feature/tab_drag_reentrancy/drag_state_tracker.hpp) and a thin Windhawk symbol-hook adapter in [tab_drag_hooks.hpp](../../⛯/src/main/df/wt/feature/tab_drag_reentrancy/tab_drag_hooks.hpp):
+The feature is isolated in `df::wt::feature::tab_drag_reentrancy` with pure domain logic in [drag_state_tracker.hpp](../../⛯/feature/tab_drag_reentrancy/drag_state_tracker.hpp) and a thin Windhawk symbol-hook adapter in [tab_drag_hooks.hpp](../../⛯/feature/tab_drag_reentrancy/tab_drag_hooks.hpp):
 
 1. `TerminalApp.dll` — `TerminalPage::_onTabDragStarting`: runs the original handler (which writes `windowId` and `pid` into `e.Data().Properties()`), captures an in-process `IDataPackageView` snapshot directly from `e.Data()->GetView()`, verifies the `windowId` key via `WindowsCreateStringReference` + `IMapView::HasKey`, queries `IAgileObject`, and registers the active drag in `DragStateTracker`.  
 1. `Microsoft.Terminal.Control.dll` — `TermControl::_DragOverHandler`: returns immediately before `e.DataView()` while an internal tab drag is active on the current thread (or unconditionally when `blockExternalTerminalDragOver` is enabled in mod settings).  
@@ -23,4 +23,4 @@ The feature is isolated in `df::wt::feature::tab_drag_reentrancy` with pure doma
 
 ## 4. Tests
 
-1. [tab_drag_reentrancy_test.cpp](../../⛯/src/test/df/wt/feature/tab_drag_reentrancy/tab_drag_reentrancy_test.cpp) — 29 unit assertions covering COM reference-count balance (`0` leaks), agile and non-agile thread isolation, `windowId` property verification, drag lifecycle transitions, and `blockExternalTerminalDragOver` behavior.
+1. [tab_drag_reentrancy_test.cpp](../../tests/feature/tab_drag_reentrancy/tab_drag_reentrancy_test.cpp) — 29 unit assertions covering COM reference-count balance (`0` leaks), agile and non-agile thread isolation, `windowId` property verification, drag lifecycle transitions, and `blockExternalTerminalDragOver` behavior.

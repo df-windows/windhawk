@@ -1,7 +1,8 @@
 // 2026-11-23 Dmitrii Fediuk https://github.com/dmitrii-fediuk
 #define WT_MOD_UNIT_TEST
-#include "df/wt/feature/tab_drag_reentrancy/drag_state_tracker.hpp"
-#include "df/wt/support/assertions.hpp"
+// 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+#include "feature/tab_drag_reentrancy/drag_state_tracker.hpp"
+#include "support/assertions.hpp"
 #include <cstdio>
 #include <cwchar>
 namespace {

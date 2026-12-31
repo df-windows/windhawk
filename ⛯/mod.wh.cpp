@@ -38,10 +38,11 @@ Unified local Windhawk mod for `WindowsTerminal.exe` (`x86-64`) grouping indepen
 #include <windows.h>
 #include <atomic>
 #include <vector>
-#include "df/wt/support/module_match.hpp"
-#include "df/wt/support/symbol_hook.hpp"
-#include "df/wt/feature/tab_drag_reentrancy/tab_drag_hooks.hpp"
-#include "df/wt/feature/layout_persistence/layout_persistence_hooks.hpp"
+// 2026-12-31 https://github.com/df-windows/windhawk/issues/1
+#include "support/module_match.hpp"
+#include "support/symbol_hook.hpp"
+#include "feature/tab_drag_reentrancy/tab_drag_hooks.hpp"
+#include "feature/layout_persistence/layout_persistence_hooks.hpp"
 #ifndef WT_MOD_UNIT_TEST
 #include <windhawk_utils.h>
 namespace {
